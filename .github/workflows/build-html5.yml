@@ -750,6 +750,201 @@ jobs:
           print("Patched HTML5 loading, filesystem aliases, editors, settings, and browser-only platform calls.")
           PY
 
+      - name: Add HTML5 menu crash diagnostics
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          Path("source/backend/HTML5Diagnostics.hx").write_text(
+              """package backend;
+
+          #if js
+          import js.Browser;
+          #end
+
+          class HTML5Diagnostics
+          {
+              public static var currentState:String = "startup";
+
+              public static function mark(value:String):Void
+              {
+                  currentState = value;
+                  trace("[HTML5 state] " + value);
+              }
+
+              public static function install():Void
+              {
+                  #if js
+                  untyped Browser.window.onerror = function(message, source, line, column, error) {
+                      var detail:String = Std.string(message) + "\\\\n" + Std.string(source)
+                          + ":" + Std.string(line) + ":" + Std.string(column);
+                      if (error != null) {
+                          var stack:Dynamic = Reflect.field(error, "stack");
+                          if (stack != null) detail += "\\\\n" + Std.string(stack);
+                      }
+                      show("JavaScript error", detail);
+                      return false;
+                  };
+
+                  untyped Browser.window.onunhandledrejection = function(event) {
+                      var reason:Dynamic = Reflect.field(event, "reason");
+                      show("Unhandled promise rejection", Std.string(reason));
+                  };
+                  #end
+              }
+
+              private static function show(kind:String, detail:String):Void
+              {
+                  #if js
+                  var doc = Browser.document;
+                  var panel:Dynamic = doc.getElementById("indri-html5-error");
+                  if (panel == null) {
+                      panel = doc.createElement("pre");
+                      panel.id = "indri-html5-error";
+                      doc.body.appendChild(panel);
+                  }
+                  panel.textContent = "Vs. Indri HTML5 diagnostic\\\\nState: " + currentState
+                      + "\\\\n" + kind + "\\\\n" + detail;
+                  untyped panel.style.cssText =
+                      "position:fixed;left:12px;right:12px;top:12px;max-height:45vh;"
+                      + "overflow:auto;white-space:pre-wrap;word-break:break-word;"
+                      + "z-index:2147483647;padding:14px;background:#260000;"
+                      + "color:#fff;border:2px solid #ff5555;font:14px monospace;"
+                      + "text-align:left;pointer-events:auto;";
+                  #end
+              }
+          }
+          """,
+              encoding="utf-8"
+          )
+
+          def add_import(path: str) -> str:
+              p = Path(path)
+              code = p.read_text(encoding="utf-8")
+              if "import backend.HTML5Diagnostics;" not in code:
+                  first_newline = code.find("\n")
+                  if first_newline < 0:
+                      raise SystemExit(f"Missing package declaration in {path}")
+                  code = code[:first_newline + 1] + "\nimport backend.HTML5Diagnostics;\n" + code[first_newline + 1:]
+              return code
+
+          main = Path("source/Main.hx")
+          code = add_import("source/Main.hx")
+          if "\t\tsuper();\n" not in code:
+              raise SystemExit("Could not find Main constructor insertion point.")
+          code = code.replace(
+              "\t\tsuper();\n",
+              "\t\tsuper();\n\t\t#if HTML5_BUILD\n\t\tHTML5Diagnostics.install();\n\t\tHTML5Diagnostics.mark('Main initialized');\n\t\t#end\n",
+              1
+          )
+          main.write_text(code, encoding="utf-8")
+
+          for file, label, mode in [
+              ("source/states/StoryMenuState.hx", "StoryMenuState", "true"),
+              ("source/states/FreeplayState.hx", "FreeplayState", "false"),
+          ]:
+              p = Path(file)
+              code = add_import(file)
+              code = code.replace(
+                  "\toverride function create()\n\t{\n",
+                  f"\toverride function create()\n\t{{\n\t\t#if HTML5_BUILD\n\t\tHTML5Diagnostics.mark('{label} entered');\n\t\t#end\n",
+                  1
+              )
+              call = f"\t\tWeekData.reloadWeekFiles({mode});"
+              if call not in code:
+                  raise SystemExit(f"Could not find week reload call in {file}")
+              code = code.replace(
+                  call,
+                  call + f"\n\t\t#if HTML5_BUILD\n\t\tHTML5Diagnostics.mark('{label}: ' + WeekData.weeksList.length + ' weeks: ' + WeekData.weeksList.join(', '));\n\t\t#end",
+                  1
+              )
+              p.write_text(code, encoding="utf-8")
+
+          week_data = Path("source/backend/WeekData.hx")
+          code = week_data.read_text(encoding="utf-8")
+          anchor = "\t\tvar sexList:Array<String> = CoolUtil.coolTextFile(Paths.getSharedPath('weeks/weekList.txt'));"
+          replacement = (
+              "\t\tvar weekListPath:String = Paths.getSharedPath('weeks/weekList.txt');\n"
+              "\t\tvar sexList:Array<String> = CoolUtil.coolTextFile(weekListPath);\n"
+              "\t\t#if HTML5_BUILD\n"
+              "\t\tHTML5Diagnostics.mark('WeekData: ' + weekListPath + ' contains ' + sexList.length + ' names: ' + sexList.join(', '));\n"
+              "\t\ttrace('[HTML5 WeekData] weekList asset exists=' + OpenFlAssets.exists(weekListPath));\n"
+              "\t\t#end"
+          )
+          if anchor not in code:
+              raise SystemExit("Could not find WeekData list-reading line.")
+          code = code.replace(anchor, replacement, 1)
+          code = code.replace(
+              "\t\t\t\t\tvar week:WeekFile = getWeekFile(fileToCheck);",
+              "\t\t\t\t\tvar week:WeekFile = getWeekFile(fileToCheck);\n"
+              "\t\t\t\t\t#if HTML5_BUILD\n"
+              "\t\t\t\t\ttrace('[HTML5 WeekData] ' + fileToCheck + ' exists=' + OpenFlAssets.exists(fileToCheck) + ' parsed=' + (week != null));\n"
+              "\t\t\t\t\t#end",
+              1
+          )
+          week_data.write_text(code, encoding="utf-8")
+          print("Installed visible HTML5 crash diagnostics and week-asset logging.")
+          PY
+
+      - name: Audit embedded Vs.Indri week and chart assets
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          shared = Path("assets/shared")
+          week_dir = shared / "weeks"
+          list_file = week_dir / "weekList.txt"
+          if not list_file.exists():
+              raise SystemExit("Missing embedded assets/shared/weeks/weekList.txt")
+
+          names = [x.strip() for x in list_file.read_text(encoding="utf-8-sig").splitlines() if x.strip()]
+          print(f"Embedded week list ({len(names)}): {names}")
+          def slug(value):
+              return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
+          def case_insensitive_file(folder, expected):
+              if not folder.exists():
+                  return None
+              for candidate in folder.rglob("*"):
+                  if candidate.is_file() and candidate.name.lower() == expected.lower():
+                      return candidate
+              return None
+
+          for name in names:
+              path = week_dir / f"{name}.json"
+              print(f"\\nWEEK {name}: exists={path.exists()}")
+              if not path.exists():
+                  continue
+              try:
+                  week = json.loads(path.read_text(encoding="utf-8-sig"))
+              except Exception as exc:
+                  print(f"  JSON ERROR: {exc}")
+                  continue
+              print("  fields:", sorted(week.keys()))
+              print("  hideStoryMode:", week.get("hideStoryMode"), "hideFreeplay:", week.get("hideFreeplay"))
+              print("  weekBefore:", repr(week.get("weekBefore")), "startUnlocked:", week.get("startUnlocked"))
+              print("  weekCharacters:", week.get("weekCharacters"))
+              print("  songs:", len(week.get("songs") or []))
+              for entry in week.get("songs") or []:
+                  if not isinstance(entry, list) or not entry:
+                      print("  INVALID SONG ENTRY:", repr(entry))
+                      continue
+                  song = str(entry[0])
+                  key = slug(song)
+                  charts = sorted((shared / "data" / key).glob("*.json")) if (shared / "data" / key).exists() else []
+                  base = case_insensitive_file(shared / "data", f"{key}.json")
+                  print(f"  SONG {song!r}: chart_folder_files={[x.name for x in charts[:8]]}, direct_chart={str(base) if base else 'not found'}")
+          print("\\nAsset audit complete.")
+          PY
+
       - name: Compile Psych Engine for HTML5
         working-directory: engine
         shell: bash
