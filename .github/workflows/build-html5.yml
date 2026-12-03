@@ -1,6 +1,10 @@
 name: Build Vs Indri HTML5
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-html5.yml'
   workflow_dispatch:
     inputs:
       tag:
