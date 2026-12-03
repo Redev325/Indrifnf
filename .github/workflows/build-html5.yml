@@ -547,7 +547,88 @@ jobs:
           )
           file_dialog.write_text(dialog_code, encoding="utf-8")
 
-          print("Patched HTML5 loading, filesystem aliases, and editor-only file access.")
+          # FileDialogHandler's browser FileReference callback needs the
+          # Haxe path helper, not a nonexistent browser-global Path type.
+          dialog_code = file_dialog.read_text(encoding="utf-8")
+          if "import haxe.io.Path;" not in dialog_code:
+              dialog_code = dialog_code.replace(
+                  "import haxe.Exception;",
+                  "import haxe.Exception;\nimport haxe.io.Path;",
+                  1
+              )
+          file_dialog.write_text(dialog_code, encoding="utf-8")
+
+          # The preload editor utility is still type-checked by some Haxe
+          # targets; avoid calling Sys.getCwd when compiling for the browser.
+          preload_list = Path("source/states/editors/content/PreloadListSubState.hx")
+          preload_code = preload_list.read_text(encoding="utf-8")
+          cwd_line = "\t\t\tvar exePath:String = Sys.getCwd().replace('\\\\', '/');"
+          if cwd_line not in preload_code:
+              raise SystemExit("Could not find PreloadListSubState Sys.getCwd call.")
+          preload_code = preload_code.replace(
+              cwd_line,
+              "#if sys\n" + cwd_line + "\n#else\n\t\t\tvar exePath:String = '';\n#end",
+              1
+          )
+          preload_list.write_text(preload_code, encoding="utf-8")
+
+          # Import the engine's own options.Option explicitly. The html5
+          # wildcard JS DOM import also exports js.html.Option, which has a
+          # different constructor and caused the defaultSelected type errors.
+          for option_file in [
+              "source/options/GameplaySettingsSubState.hx",
+              "source/options/GraphicsSettingsSubState.hx",
+              "source/options/VisualsSettingsSubState.hx",
+              "source/options/ModSettingsSubState.hx",
+          ]:
+              option_path = Path(option_file)
+              option_code = option_path.read_text(encoding="utf-8")
+              if "import options.Option as PsychOption;" not in option_code:
+                  package_line = "package options;\n"
+                  if package_line not in option_code:
+                      raise SystemExit(f"Could not find package declaration in {option_file}")
+                  option_code = option_code.replace(
+                      package_line,
+                      package_line + "\nimport options.Option as PsychOption;\n",
+                      1
+                  )
+              option_code = option_code.replace("var option:Option", "var option:PsychOption")
+              option_code = option_code.replace("var newOption = new Option(", "var newOption = new PsychOption(")
+              option_code = option_code.replace("= new Option(", "= new PsychOption(")
+              option_path.write_text(option_code, encoding="utf-8")
+
+          # These two desktop-only methods have native-only code paths.
+          cool_util = Path("source/backend/CoolUtil.hx")
+          cool_code = cool_util.read_text(encoding="utf-8")
+          cool_code = cool_code.replace(
+              'FlxG.error("Platform is not supported for CoolUtil.openFolder");',
+              'trace("Platform is not supported for CoolUtil.openFolder");',
+              1
+          )
+          cool_util.write_text(cool_code, encoding="utf-8")
+
+          fps = Path("source/debug/FPSCounter.hx")
+          fps_code = fps.read_text(encoding="utf-8")
+          old_memory = (
+              "\tinline function get_memoryMegas():Float\n"
+              "\t\treturn cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);"
+          )
+          new_memory = (
+              "\tinline function get_memoryMegas():Float\n"
+              "\t{\n"
+              "\t\t#if cpp\n"
+              "\t\treturn cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);\n"
+              "\t\t#else\n"
+              "\t\treturn 0;\n"
+              "\t\t#end\n"
+              "\t}"
+          )
+          if old_memory not in fps_code:
+              raise SystemExit("Could not find FPSCounter native memory getter.")
+          fps_code = fps_code.replace(old_memory, new_memory, 1)
+          fps.write_text(fps_code, encoding="utf-8")
+
+          print("Patched HTML5 loading, filesystem aliases, editors, settings, and browser-only platform calls.")
           PY
 
       - name: Compile Psych Engine for HTML5
