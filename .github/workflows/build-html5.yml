@@ -262,6 +262,22 @@ jobs:
               "#if sys\n\t\tif (threadPool != null) threadPool.shutdown(); // kill all workers safely\n\t\tthreadPool = null;\n\t\tmutex = null;\n#end",
               "thread-pool cleanup"
           )
+          replace_once(
+              "\t\t#if !SHOW_LOADING_SCREEN\n\t\tintrusive = false;\n\t\t#end",
+              "\t\t#if !SHOW_LOADING_SCREEN\n\t\tintrusive = false;\n\t\t#end\n\t\t#if js\n\t\tintrusive = true;\n\t\t#end",
+              "HTML5 loading-state selection"
+          )
+          state_start = code.index("\tstatic function getNextState(")
+          loop_start = code.index("\t\twhile(true)", state_start)
+          loop_end = code.index("\n\t\treturn target;", loop_start)
+          blocking_loop = code[loop_start:loop_end]
+          code = (
+              code[:loop_start]
+              + "\t\t#if sys\n"
+              + blocking_loop
+              + "\n\t\t#else\n\t\treturn new LoadingState(target, stopMusic);\n\t\t#end"
+              + code[loop_end:]
+          )
 
           pool_start = code.index("\tstatic function _startPool()")
           pool_end = code.index("\n\tpublic static function prepareToSong()", pool_start)
