@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag containing the source archive
+        description: Release tag containing the Vs.Indri archive
         required: true
         default: v0.0.1
   release:
@@ -21,12 +21,21 @@ jobs:
   build-html5:
     runs-on: ubuntu-latest
     steps:
-      - name: Download the release source archive
+      - name: Check out the Psych Engine source
+        uses: actions/checkout@v4
+        with:
+          repository: Redev325/FNFPsych
+          ref: main
+          path: engine
+          fetch-depth: 1
+
+      - name: Download the Vs.Indri release archive
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          set -euo pipefail
           TAG="${{ github.event.release.tag_name || inputs.tag || 'v0.0.1' }}"
           mkdir -p "$RUNNER_TEMP/indri-archive"
           gh release download "$TAG" \
@@ -36,85 +45,160 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "archive=$RUNNER_TEMP/indri-archive/vs-indri_v5.rar" >> "$GITHUB_OUTPUT"
 
-      - name: Extract and verify that the archive contains source
-        id: source
+      - name: Extract the mod archive
+        id: extract
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y unar
-          mkdir -p "$RUNNER_TEMP/indri-extracted"
-          unar -quiet -force-overwrite \
-            -output-directory "$RUNNER_TEMP/indri-extracted" \
-            "${{ steps.release.outputs.archive }}"
+          sudo apt-get install -y 7zip ffmpeg || sudo apt-get install -y p7zip-full ffmpeg
+          SEVEN_ZIP="$(command -v 7zz || command -v 7z)"
+          EXTRACT_DIR="$RUNNER_TEMP/indri-extracted"
+          mkdir -p "$EXTRACT_DIR"
 
-          PROJECT_XML="$(find "$RUNNER_TEMP/indri-extracted" -type f -iname 'Project.xml' -print -quit)"
-          if [[ -z "$PROJECT_XML" ]]; then
-            {
-              echo "## HTML5 build could not start"
-              echo
-              echo "The release archive did not contain a Lime project file (Project.xml)."
-              echo "This usually means the release contains a finished game package rather than compilable source."
-              echo
-              echo "A sample of the archive contents:"
-              find "$RUNNER_TEMP/indri-extracted" -maxdepth 4 -type f | head -n 80
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::No Project.xml found in vs-indri_v5.rar. The release archive may not include source code."
+          "$SEVEN_ZIP" t "${{ steps.release.outputs.archive }}" > "$RUNNER_TEMP/rar-test.log" 2>&1 || {
+            cat "$RUNNER_TEMP/rar-test.log"
+            echo "::error::The Vs.Indri RAR failed the archive integrity test."
+            exit 1
+          }
+
+          "$SEVEN_ZIP" x -y "-o$EXTRACT_DIR" "${{ steps.release.outputs.archive }}" > "$RUNNER_TEMP/rar-extract.log" 2>&1 || {
+            cat "$RUNNER_TEMP/rar-extract.log"
+            echo "::error::Could not fully extract the Vs.Indri release archive."
+            exit 1
+          }
+
+          MOD_ROOT="$(find "$EXTRACT_DIR" -type d -name 'Vs.Indri' -print -quit)"
+          if [[ -z "$MOD_ROOT" ]]; then
+            echo "Extracted directories:"
+            find "$EXTRACT_DIR" -maxdepth 4 -type d | head -n 100
+            echo "::error::Could not find the Vs.Indri mod folder in the release archive."
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$PROJECT_XML")"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Found Lime project: $PROJECT_XML"
+          for required in characters data images; do
+            if [[ ! -d "$MOD_ROOT/$required" ]]; then
+              echo "::error::The Vs.Indri archive is missing its $required folder."
+              exit 1
+            fi
+          done
+
+          echo "mod_root=$MOD_ROOT" >> "$GITHUB_OUTPUT"
+          echo "Vs.Indri archive extracted to $MOD_ROOT"
+          echo "Mod folders:"
+          find "$MOD_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+
+      - name: Prepare the mod as embedded web assets
+        env:
+          MOD_ROOT: ${{ steps.extract.outputs.mod_root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y ffmpeg
+          ENGINE_DIR="$GITHUB_WORKSPACE/engine"
+
+          # HTML5 uses MP3 in this Psych Engine project. Convert mod OGG audio
+          # before copying the content into the engine's statically embedded assets.
+          while IFS= read -r -d '' file; do
+            output="${file%.*}.mp3"
+            if [[ ! -f "$output" ]]; then
+              ffmpeg -hide_banner -loglevel error -y -i "$file" -vn -codec:a libmp3lame -q:a 2 "$output"
+            fi
+          done < <(find "$MOD_ROOT" -type f -iname '*.ogg' -print0)
+
+          MOD_ROOT="$MOD_ROOT" ENGINE_DIR="$ENGINE_DIR" python3 - <<'PY'
+          import os
+          import shutil
+          from pathlib import Path
+
+          mod_root = Path(os.environ["MOD_ROOT"])
+          engine = Path(os.environ["ENGINE_DIR"])
+          shared = engine / "assets" / "shared"
+          songs = engine / "assets" / "songs"
+
+          for source in mod_root.iterdir():
+              if not source.is_dir():
+                  continue
+              destination = songs if source.name.lower() == "songs" else shared / source.name
+              destination.mkdir(parents=True, exist_ok=True)
+              shutil.copytree(source, destination, dirs_exist_ok=True)
+
+          # Static web builds read week definitions from assets/shared/weeks.
+          # Register every mod week so it appears in Story Mode and Freeplay.
+          source_weeks = mod_root / "weeks"
+          target_list = shared / "weeks" / "weekList.txt"
+          target_list.parent.mkdir(parents=True, exist_ok=True)
+          names = []
+          if target_list.exists():
+              names.extend(line.strip() for line in target_list.read_text(encoding="utf-8").splitlines())
+          mod_names = []
+          mod_week_list = source_weeks / "weekList.txt"
+          if mod_week_list.exists():
+              mod_names.extend(line.strip() for line in mod_week_list.read_text(encoding="utf-8").splitlines())
+          elif source_weeks.exists():
+              mod_names.extend(p.stem for p in source_weeks.glob("*.json") if p.name.lower() != "weeklist.json")
+          for name in mod_names:
+              if name and name not in names:
+                  names.append(name)
+          target_list.write_text("\n".join(names) + ("\n" if names else ""), encoding="utf-8")
+
+          print(f"Embedded mod assets from: {mod_root}")
+          print(f"Registered {len(mod_names)} mod week entries.")
+          PY
+
+          {
+            echo "## Vs.Indri web asset preparation"
+            echo
+            echo "Bundled the mod's static folders into the Psych Engine asset tree."
+            echo
+            echo "The current engine disables dynamic mod loading and Lua scripts for HTML5, so custom Lua events/stage scripts are not executed in this browser build."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Haxe
         uses: krdlab/setup-haxe@v2
         with:
-          haxe-version: 4.3.7
+          haxe-version: 4.3.4
 
-      - name: Install project libraries
-        working-directory: ${{ steps.source.outputs.project_dir }}
+      - name: Install HTML5 build libraries
+        working-directory: engine
         shell: bash
         run: |
           set -euo pipefail
           haxelib setup "$HOME/haxelib"
-          if [[ -f hmm.json ]]; then
-            haxelib install hmm
-            haxelib run hmm install
-          fi
-          if [[ -f lib.hxml ]]; then
-            haxelib install lib.hxml --always
-          fi
-          haxelib install lime
-          haxelib install all --always
+          haxelib install hxcpp
+          haxelib install flixel 5.6.1
+          haxelib install flixel-addons 3.2.2
+          haxelib install flixel-tools 1.5.1
+          haxelib install tjson 1.4.0
+          haxelib install lime 8.1.2
+          haxelib install openfl 9.3.3
+          haxelib git flxanimate https://github.com/Dot-Stuff/flxanimate 768740a56b26aa0c072720e0d1236b94afe68e3e
+          haxelib git funkin.vis https://github.com/FunkinCrew/funkVis 22b1ce089dd924f15cdc4632397ef3504d464e90
+          haxelib git grig.audio https://gitlab.com/haxe-grig/grig.audio.git cbf91e2180fd2e374924fe74844086aab7891666
 
-      - name: Compile HTML5
-        working-directory: ${{ steps.source.outputs.project_dir }}
+      - name: Compile Psych Engine for HTML5
+        working-directory: engine
         shell: bash
         run: |
           set -euo pipefail
-          haxelib run lime build html5 -release
+          haxelib run lime build Project.xml html5 -release --app-version="Vs.Indri-${{ steps.release.outputs.tag }}" -D officialBuild
 
-      - name: Package HTML5 build
+      - name: Package the browser game
         id: package
-        working-directory: ${{ steps.source.outputs.project_dir }}
         shell: bash
         run: |
           set -euo pipefail
-          HTML_INDEX="$(find . -type f -path '*/export/*' -iname '*.html' -print -quit)"
-          if [[ -z "$HTML_INDEX" ]]; then
-            echo "::error::The compiler finished but no HTML file was found under the export directory."
-            find export -maxdepth 5 -type f 2>/dev/null | head -n 80 || true
+          BUILD_DIR="$GITHUB_WORKSPACE/engine/export/release/html5/bin"
+          if [[ ! -f "$BUILD_DIR/index.html" ]]; then
+            echo "::error::The HTML5 build did not produce index.html."
+            find "$GITHUB_WORKSPACE/engine/export" -maxdepth 6 -type f | head -n 100 || true
             exit 1
           fi
-          OUTPUT_DIR="$(dirname "$HTML_INDEX")"
-          mkdir -p "$GITHUB_WORKSPACE/web-build"
-          cp -a "$OUTPUT_DIR/." "$GITHUB_WORKSPACE/web-build/"
-          cd "$GITHUB_WORKSPACE"
-          zip -qr "Vs-Indri-HTML5.zip" web-build
+          cd "$BUILD_DIR"
+          zip -qr "$GITHUB_WORKSPACE/Vs-Indri-HTML5.zip" .
           echo "zip=$GITHUB_WORKSPACE/Vs-Indri-HTML5.zip" >> "$GITHUB_OUTPUT"
 
-      - name: Attach HTML5 build to the GitHub Release
+      - name: Attach the HTML5 game to the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release.outputs.tag }}
