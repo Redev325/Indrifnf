@@ -628,6 +628,125 @@ jobs:
           fps_code = fps_code.replace(old_memory, new_memory, 1)
           fps.write_text(fps_code, encoding="utf-8")
 
+          # Harden week metadata for browser builds. Both Story Mode and Freeplay
+          # call weekIsLocked(), which previously dereferenced weekBefore.length
+          # without checking for a missing/null field in a mod week JSON.
+          week_data = Path("source/backend/WeekData.hx")
+          week_code = week_data.read_text(encoding="utf-8")
+          old_constructor = (
+              "\tpublic function new(weekFile:WeekFile, fileName:String) {\n"
+              "\t\t// here ya go - MiguelItsOut\n"
+              "\t\tfor (field in Reflect.fields(weekFile))\n"
+              "\t\t\tif(Reflect.fields(this).contains(field)) // Reflect.hasField() won't fucking work :/\n"
+              "\t\t\t\tReflect.setProperty(this, field, Reflect.getProperty(weekFile, field));\n"
+              "\n"
+              "\t\tthis.fileName = fileName;\n"
+              "\t}"
+          )
+          new_constructor = (
+              "\tpublic function new(weekFile:WeekFile, fileName:String) {\n"
+              "\t\t// here ya go - MiguelItsOut\n"
+              "\t\tfor (field in Reflect.fields(weekFile))\n"
+              "\t\t\tif(Reflect.fields(this).contains(field)) // Reflect.hasField() won't fucking work :/\n"
+              "\t\t\t\tReflect.setProperty(this, field, Reflect.getProperty(weekFile, field));\n"
+              "\n"
+              "\t\tthis.fileName = fileName;\n"
+              "\t\t// Normalize optional metadata so incomplete week JSON cannot crash menus.\n"
+              "\t\tif (weekBefore == null) weekBefore = '';\n"
+              "\t\tif (songs == null) songs = [];\n"
+              "\t\tif (weekCharacters == null || weekCharacters.length < 3) weekCharacters = ['bf', 'bf', 'gf'];\n"
+              "\t\tif (weekBackground == null) weekBackground = '';\n"
+              "\t\tif (storyName == null || storyName.length < 1) storyName = fileName;\n"
+              "\t\tif (weekName == null || weekName.length < 1) weekName = fileName;\n"
+              "\t\tif (difficulties == null) difficulties = '';\n"
+              "\t\tif (Reflect.field(this, 'startUnlocked') == null) startUnlocked = true;\n"
+              "\t\tif (Reflect.field(this, 'hiddenUntilUnlocked') == null) hiddenUntilUnlocked = false;\n"
+              "\t\tif (Reflect.field(this, 'hideStoryMode') == null) hideStoryMode = false;\n"
+              "\t\tif (Reflect.field(this, 'hideFreeplay') == null) hideFreeplay = false;\n"
+              "\t}"
+          )
+          if old_constructor not in week_code:
+              raise SystemExit("Could not locate WeekData constructor for HTML5 metadata normalization.")
+          week_code = week_code.replace(old_constructor, new_constructor, 1)
+
+          old_week_parser = (
+              "\t\tif(rawJson != null && rawJson.length > 0) {\n"
+              "\t\t\treturn cast tjson.TJSON.parse(rawJson);\n"
+              "\t\t}\n"
+              "\t\treturn null;"
+          )
+          new_week_parser = (
+              "\t\tif(rawJson != null && rawJson.length > 0) {\n"
+              "\t\t\ttry {\n"
+              "\t\t\t\treturn cast tjson.TJSON.parse(rawJson);\n"
+              "\t\t\t} catch(e:Dynamic) {\n"
+              "\t\t\t\ttrace('[WeekData] Could not parse ' + path + ': ' + e);\n"
+              "\t\t\t\treturn null;\n"
+              "\t\t\t}\n"
+              "\t\t}\n"
+              "\t\treturn null;"
+          )
+          if old_week_parser not in week_code:
+              raise SystemExit("Could not locate WeekData JSON parser.")
+          week_code = week_code.replace(old_week_parser, new_week_parser, 1)
+          week_data.write_text(week_code, encoding="utf-8")
+
+          # Treat a missing weekBefore value as an unlocked first week.
+          for menu_file in [
+              "source/states/StoryMenuState.hx",
+              "source/states/FreeplayState.hx",
+          ]:
+              menu_path = Path(menu_file)
+              menu_code = menu_path.read_text(encoding="utf-8")
+              old_lock = (
+                  "\t\tvar leWeek:WeekData = WeekData.weeksLoaded.get(name);\n"
+                  "\t\treturn (!leWeek.startUnlocked && leWeek.weekBefore.length > 0 && "
+                  "(!" + ("weekCompleted" if menu_file.endswith("StoryMenuState.hx") else "StoryMenuState.weekCompleted") +
+                  ".exists(leWeek.weekBefore) || !" +
+                  ("weekCompleted" if menu_file.endswith("StoryMenuState.hx") else "StoryMenuState.weekCompleted") +
+                  ".get(leWeek.weekBefore)));"
+              )
+              completed = "weekCompleted" if menu_file.endswith("StoryMenuState.hx") else "StoryMenuState.weekCompleted"
+              new_lock = (
+                  "\t\tvar leWeek:WeekData = WeekData.weeksLoaded.get(name);\n"
+                  "\t\tif (leWeek == null) return false;\n"
+                  "\t\tvar previousWeek:String = leWeek.weekBefore;\n"
+                  "\t\treturn (!leWeek.startUnlocked && previousWeek != null && previousWeek.length > 0 && "
+                  "(!" + completed + ".exists(previousWeek) || !" + completed + ".get(previousWeek)));"
+              )
+              if old_lock not in menu_code:
+                  raise SystemExit(f"Could not locate week lock check in {menu_file}.")
+              menu_code = menu_code.replace(old_lock, new_lock, 1)
+
+              # Show a useful error state instead of crashing when a week hides
+              # every Story Mode entry or all weeks have no available songs.
+              if menu_file.endswith("StoryMenuState.hx"):
+                  anchor_empty = "\t\tWeekData.setDirectoryFromWeek(loadedWeeks[0]);"
+                  guard_empty = (
+                      "\t\tif (loadedWeeks.length < 1) {\n"
+                      "\t\t\tFlxTransitionableState.skipNextTransIn = true;\n"
+                      "\t\t\tMusicBeatState.switchState(new states.ErrorState('NO VISIBLE STORY WEEKS FOUND', null, "
+                      "function() MusicBeatState.switchState(new states.MainMenuState())));\n"
+                      "\t\t\treturn;\n"
+                      "\t\t}\n\n"
+                  )
+              else:
+                  anchor_empty = "\t\tMods.loadTopMod();"
+                  guard_empty = (
+                      "\t\tif (songs.length < 1) {\n"
+                      "\t\t\tFlxTransitionableState.skipNextTransIn = true;\n"
+                      "\t\t\tMusicBeatState.switchState(new states.ErrorState('NO UNLOCKED SONGS FOUND FOR FREEPLAY', null, "
+                      "function() MusicBeatState.switchState(new states.MainMenuState())));\n"
+                      "\t\t\treturn;\n"
+                      "\t\t}\n"
+                  )
+              if anchor_empty not in menu_code:
+                  raise SystemExit(f"Could not locate empty-menu guard point in {menu_file}.")
+              menu_code = menu_code.replace(anchor_empty, guard_empty + anchor_empty, 1)
+              menu_path.write_text(menu_code, encoding="utf-8")
+
+          print("Hardened Story Mode and Freeplay against missing week metadata and empty content.")
+
           print("Patched HTML5 loading, filesystem aliases, editors, settings, and browser-only platform calls.")
           PY
 
