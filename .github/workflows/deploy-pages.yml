@@ -1,0 +1,85 @@
+name: Deploy Vs Indri to GitHub Pages
+
+on:
+  workflow_run:
+    workflows: ["Build Vs Indri HTML5"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag containing Vs-Indri-HTML5.zip
+        required: true
+        default: v0.0.1
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Determine release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')"
+          fi
+          if [[ -z "$TAG" ]]; then
+            echo "::error::Could not determine the release tag."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download the compiled HTML5 game
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/game-zip"
+          gh release download "${{ steps.release.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "Vs-Indri-HTML5.zip" \
+            --dir "$RUNNER_TEMP/game-zip"
+
+      - name: Prepare GitHub Pages files
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          unzip -q "$RUNNER_TEMP/game-zip/Vs-Indri-HTML5.zip" -d _site
+          if [[ ! -f _site/index.html ]]; then
+            echo "::error::The compiled archive does not contain index.html at its root."
+            find _site -maxdepth 4 -type f | head -n 100
+            exit 1
+          fi
+          touch _site/.nojekyll
+          echo "Prepared $(du -sh _site | cut -f1) of static game files."
+          echo "## Vs Indri GitHub Pages" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published release **${{ steps.release.outputs.tag }}** from the compiled HTML5 archive." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
