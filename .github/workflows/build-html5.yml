@@ -628,30 +628,6 @@ jobs:
           fps_code = fps_code.replace(old_memory, new_memory, 1)
           fps.write_text(fps_code, encoding="utf-8")
 
-          # The native Psych warning screen is a black screen with small text.
-          # Some HTML5 browsers fail to display its font, leaving a blank canvas.
-          # Acknowledge it for browser builds so saved preferences cannot trap startup.
-          title_state = Path("source/states/TitleState.hx")
-          title_code = title_state.read_text(encoding="utf-8")
-          old_prefs = "\t\t\tClientPrefs.loadPrefs();\n\t\t\tLanguage.reloadPhrases();"
-          new_prefs = (
-              "\t\t\tClientPrefs.loadPrefs();\n"
-              "#if html5\n"
-              "\t\t\tFlashingState.leftState = true;\n"
-              "\t\t\tif (FlxG.save.data.flashing == null) {\n"
-              "\t\t\t\tClientPrefs.data.flashing = false;\n"
-              "\t\t\t\tFlxG.save.data.flashing = false;\n"
-              "\t\t\t\tFlxG.save.flush();\n"
-              "\t\t\t}\n"
-              "#end\n"
-              "\t\t\tLanguage.reloadPhrases();"
-          )
-          if old_prefs not in title_code:
-              raise SystemExit("Could not find TitleState first-run preferences block.")
-          title_code = title_code.replace(old_prefs, new_prefs, 1)
-          title_state.write_text(title_code, encoding="utf-8")
-          print("Skipped the HTML5 flashing-warning screen while preserving saved user choices.")
-          
           print("Patched HTML5 loading, filesystem aliases, editors, settings, and browser-only platform calls.")
           PY
 
