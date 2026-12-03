@@ -320,10 +320,12 @@ jobs:
           )
           code = code[:char_start] + char_block + code[char_end:]
 
-          replace_once(
+          init_start = code.index("\tstatic function initThread(")
+          dispatch = code.index("\t\tthreadPool.run(() -> {", init_start)
+          code = code[:dispatch] + code[dispatch:].replace(
               "\t\tthreadPool.run(() -> {",
               "\t\trunLoadTask(() -> {",
-              "asset loading task dispatch"
+              1
           )
           replace_once(
               "\t\tmutex = new Mutex();",
