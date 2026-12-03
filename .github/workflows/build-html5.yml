@@ -655,6 +655,11 @@ jobs:
               "\t\tif (weekBefore == null) weekBefore = '';\n"
               "\t\tif (songs == null) songs = [];\n"
               "\t\tif (weekCharacters == null || weekCharacters.length < 3) weekCharacters = ['bf', 'bf', 'gf'];\n"
+              "\t\telse {\n"
+              "\t\t\tif (weekCharacters[0] == null || weekCharacters[0].length < 1) weekCharacters[0] = 'bf';\n"
+              "\t\t\tif (weekCharacters[1] == null || weekCharacters[1].length < 1) weekCharacters[1] = 'bf';\n"
+              "\t\t\tif (weekCharacters[2] == null || weekCharacters[2].length < 1) weekCharacters[2] = 'gf';\n"
+              "\t\t}\n"
               "\t\tif (weekBackground == null) weekBackground = '';\n"
               "\t\tif (storyName == null || storyName.length < 1) storyName = fileName;\n"
               "\t\tif (weekName == null || weekName.length < 1) weekName = fileName;\n"
@@ -743,6 +748,42 @@ jobs:
               if anchor_empty not in menu_code:
                   raise SystemExit(f"Could not locate empty-menu guard point in {menu_file}.")
               menu_code = menu_code.replace(anchor_empty, guard_empty + anchor_empty, 1)
+
+              if menu_file.endswith("FreeplayState.hx"):
+                  # Empty song-character names can break menu icon initialization.
+                  old_add_song = "\t\t\t\taddSong(song[0], i, song[1], FlxColor.fromRGB(colors[0], colors[1], colors[2]));"
+                  new_add_song = (
+                      "\t\t\t\tvar iconCharacter:String = song[1];\n"
+                      "\t\t\t\tif (iconCharacter == null || iconCharacter.length < 1) iconCharacter = 'bf';\n"
+                      "\t\t\t\taddSong(song[0], i, iconCharacter, FlxColor.fromRGB(colors[0], colors[1], colors[2]));"
+                  )
+                  if old_add_song not in menu_code:
+                      raise SystemExit("Could not find Freeplay song icon creation line.")
+                  menu_code = menu_code.replace(old_add_song, new_add_song, 1)
+
+                  # create() can redirect to ErrorState before MusicPlayer exists.
+                  # Let the transition finish instead of dereferencing a null player.
+                  old_update = (
+                      "\toverride function update(elapsed:Float)\n"
+                      "\t{\n"
+                      "\t\tif(WeekData.weeksList.length < 1)\n"
+                      "\t\t\treturn;"
+                  )
+                  new_update = (
+                      "\toverride function update(elapsed:Float)\n"
+                      "\t{\n"
+                      "\t\tif (player == null)\n"
+                      "\t\t{\n"
+                      "\t\t\tsuper.update(elapsed);\n"
+                      "\t\t\treturn;\n"
+                      "\t\t}\n"
+                      "\t\tif(WeekData.weeksList.length < 1)\n"
+                      "\t\t\treturn;"
+                  )
+                  if old_update not in menu_code:
+                      raise SystemExit("Could not find Freeplay update guard point.")
+                  menu_code = menu_code.replace(old_update, new_update, 1)
+
               menu_path.write_text(menu_code, encoding="utf-8")
 
           print("Hardened Story Mode and Freeplay against missing week metadata and empty content.")
