@@ -16,10 +16,15 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 jobs:
   build-html5:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Check out the Psych Engine source
         uses: actions/checkout@v4
@@ -956,6 +961,111 @@ jobs:
           print("Installed visible HTML5 crash diagnostics and week-asset logging.")
           PY
 
+      - name: Make Story Mode enter gameplay without the HTML5 preloader
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          diagnostics = Path("source/backend/HTML5Diagnostics.hx")
+          diag_code = diagnostics.read_text(encoding="utf-8")
+          diag_anchor = "public static function install():Void"
+          if diag_anchor not in diag_code:
+              raise SystemExit("Could not find HTML5 diagnostics install method.")
+          report_method = (
+              "public static function report(kind:String, detail:String):Void\n"
+              "    {\n"
+              "        mark(kind);\n"
+              "        show(kind, detail);\n"
+              "    }\n\n"
+          )
+          diag_code = diag_code.replace(diag_anchor, report_method + diag_anchor, 1)
+          diagnostics.write_text(diag_code, encoding="utf-8")
+
+          story_path = Path("source/states/StoryMenuState.hx")
+          story_code = story_path.read_text(encoding="utf-8")
+
+          old_chart_load = (
+              "\t\t\t\tSong.loadFromJson(PlayState.storyPlaylist[0].toLowerCase() + diffic, PlayState.storyPlaylist[0].toLowerCase());\n"
+              "\t\t\t\tPlayState.campaignScore = 0;"
+          )
+          new_chart_load = (
+              "\t\t\t\tSong.loadFromJson(PlayState.storyPlaylist[0].toLowerCase() + diffic, PlayState.storyPlaylist[0].toLowerCase());\n"
+              "\t\t\t\t#if HTML5_BUILD\n"
+              "\t\t\t\tif (PlayState.SONG == null || PlayState.SONG.notes == null) throw 'Story Mode chart is missing or empty';\n"
+              "\t\t\t\tHTML5Diagnostics.mark('Chart loaded: ' + PlayState.SONG.song + ' / ' + PlayState.SONG.notes.length + ' sections');\n"
+              "\t\t\t\t#end\n"
+              "\t\t\t\tPlayState.campaignScore = 0;"
+          )
+          if old_chart_load not in story_code:
+              raise SystemExit("Could not find Story Mode chart-loading call.")
+          story_code = story_code.replace(old_chart_load, new_chart_load, 1)
+
+          old_catch = (
+              "\t\t\tcatch(e:Dynamic)\n"
+              "\t\t\t{\n"
+              "\t\t\t\ttrace('ERROR! $e');\n"
+              "\t\t\t\treturn;\n"
+              "\t\t\t}"
+          )
+          new_catch = (
+              "\t\t\tcatch(e:Dynamic)\n"
+              "\t\t\t{\n"
+              "\t\t\t\ttrace('ERROR! $e');\n"
+              "\t\t\t\t#if HTML5_BUILD\n"
+              "\t\t\t\tHTML5Diagnostics.report('Story Mode selection failed', Std.string(e));\n"
+              "\t\t\t\t#end\n"
+              "\t\t\t\treturn;\n"
+              "\t\t\t}"
+          )
+          if old_catch not in story_code:
+              raise SystemExit("Could not find Story Mode selection error handler.")
+          story_code = story_code.replace(old_catch, new_catch, 1)
+
+          old_launch = (
+              "\t\t\tLoadingState.prepareToSong();\n"
+              "\t\t\tnew FlxTimer().start(1, function(tmr:FlxTimer)\n"
+              "\t\t\t{\n"
+              "\t\t\t\t#if !SHOW_LOADING_SCREEN FlxG.sound.music.stop(); #end\n"
+              "\t\t\t\tLoadingState.loadAndSwitchState(new PlayState(), true);\n"
+              "\t\t\t\tFreeplayState.destroyFreeplayVocals();\n"
+              "\t\t\t});"
+          )
+          new_launch = (
+              "\t\t\t#if HTML5_BUILD\n"
+              "\t\t\t// Embedded browser assets load on demand. Avoid waiting on the native\n"
+              "\t\t\t// threaded/Future preloader, which can leave the Story menu active.\n"
+              "\t\t\tnew FlxTimer().start(0.25, function(tmr:FlxTimer)\n"
+              "\t\t\t{\n"
+              "\t\t\t\tif (PlayState.SONG == null || PlayState.SONG.notes == null) {\n"
+              "\t\t\t\t\tHTML5Diagnostics.report('Story Mode chart not ready', 'The selected chart could not be loaded.');\n"
+              "\t\t\t\t\treturn;\n"
+              "\t\t\t\t}\n"
+              "\t\t\t\tHTML5Diagnostics.mark('Starting Story Mode: ' + PlayState.SONG.song);\n"
+              "\t\t\t\tif (FlxG.sound.music != null) FlxG.sound.music.stop();\n"
+              "\t\t\t\tFlxTransitionableState.skipNextTransIn = true;\n"
+              "\t\t\t\tMusicBeatState.switchState(new PlayState());\n"
+              "\t\t\t\tFreeplayState.destroyFreeplayVocals();\n"
+              "\t\t\t});\n"
+              "\t\t\t#else\n"
+              "\t\t\tLoadingState.prepareToSong();\n"
+              "\t\t\tnew FlxTimer().start(1, function(tmr:FlxTimer)\n"
+              "\t\t\t{\n"
+              "\t\t\t\t#if !SHOW_LOADING_SCREEN FlxG.sound.music.stop(); #end\n"
+              "\t\t\t\tLoadingState.loadAndSwitchState(new PlayState(), true);\n"
+              "\t\t\t\tFreeplayState.destroyFreeplayVocals();\n"
+              "\t\t\t});\n"
+              "\t\t\t#end"
+          )
+          if old_launch not in story_code:
+              raise SystemExit("Could not find Story Mode preloader launch block.")
+          story_code = story_code.replace(old_launch, new_launch, 1)
+          story_path.write_text(story_code, encoding="utf-8")
+          print("Patched HTML5 Story Mode to enter PlayState directly and show chart-load errors.")
+          PY
+
       - name: Audit embedded Vs.Indri week and chart assets
         working-directory: engine
         shell: bash
@@ -1040,3 +1150,17 @@ jobs:
           tag_name: ${{ steps.release.outputs.tag }}
           files: ${{ steps.package.outputs.zip }}
           fail_on_unmatched_files: true
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: engine/export/release/html5/bin
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
