@@ -159,6 +159,32 @@ jobs:
                   names.append(name)
           target_list.write_text("\n".join(names) + ("\n" if names else ""), encoding="utf-8")
 
+          # Psych's default Story Mode difficulty is Normal (no filename suffix).
+          # If a mod week ships only a -hard chart, alias it as the default chart
+          # so selecting the week does not attempt to load a nonexistent file.
+          import json
+          aliased = []
+          for week_name in mod_names:
+              week_file = shared / "weeks" / f"{week_name}.json"
+              if not week_file.exists():
+                  continue
+              try:
+                  week_data = json.loads(week_file.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  print(f"Could not inspect {week_file}: {exc}")
+                  continue
+              for entry in week_data.get("songs", []) or []:
+                  if not isinstance(entry, list) or not entry:
+                      continue
+                  song_name = str(entry[0]).strip().lower().replace(" ", "-")
+                  chart_dir = shared / "data" / song_name
+                  default_chart = chart_dir / f"{song_name}.json"
+                  hard_chart = chart_dir / f"{song_name}-hard.json"
+                  if not default_chart.exists() and hard_chart.exists():
+                      shutil.copy2(hard_chart, default_chart)
+                      aliased.append(f"{song_name}-hard.json -> {song_name}.json")
+          print(f"Default-chart fallbacks created: {aliased}")
+
           print(f"Embedded mod assets from: {mod_root}")
           print(f"Registered {len(mod_names)} mod week entries.")
           PY
