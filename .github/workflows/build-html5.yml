@@ -99,12 +99,29 @@ jobs:
 
           # HTML5 uses MP3 in this Psych Engine project. Convert mod OGG audio
           # before copying the content into the engine's statically embedded assets.
-          while IFS= read -r -d '' file; do
-            output="${file%.*}.mp3"
-            if [[ ! -f "$output" ]]; then
-              ffmpeg -hide_banner -loglevel error -y -i "$file" -vn -codec:a libmp3lame -q:a 2 "$output"
-            fi
-          done < <(find "$MOD_ROOT" -type f -iname '*.ogg' -print0)
+          MOD_ROOT="$MOD_ROOT" python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          root = Path(os.environ["MOD_ROOT"]).resolve()
+          converted = 0
+          for source in root.rglob("*"):
+              if not source.is_file() or source.suffix.lower() != ".ogg":
+                  continue
+              output = source.with_suffix(".mp3")
+              if output.exists():
+                  continue
+              result = subprocess.run([
+                  "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                  "-i", str(source), "-vn", "-codec:a", "libmp3lame",
+                  "-q:a", "2", str(output)
+              ])
+              if result.returncode != 0:
+                  raise SystemExit(f"Audio conversion failed: {source}")
+              converted += 1
+          print(f"Converted {converted} OGG files to MP3.")
+          PY
 
           MOD_ROOT="$MOD_ROOT" ENGINE_DIR="$ENGINE_DIR" python3 - <<'PY'
           import os
