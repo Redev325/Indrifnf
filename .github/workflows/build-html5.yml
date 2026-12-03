@@ -213,7 +213,7 @@ jobs:
               name = next((key for key in disabled if f'<define name="{key}"' in line), None)
               if name:
                   found.add(name)
-                  output.append(f"\\t<!-- {disabled[name]}: disabled for this browser build. -->")
+                  output.append(f"<!-- {disabled[name]}: disabled for this browser build. -->")
               else:
                   output.append(line)
 
@@ -221,7 +221,7 @@ jobs:
           if missing:
               raise SystemExit("Could not find expected Project.xml defines: " + ", ".join(sorted(missing)))
 
-          project.write_text("\\n".join(output) + "\\n", encoding="utf-8")
+          project.write_text(chr(10).join(output) + chr(10), encoding="utf-8")
           print("Disabled HTML5-incompatible Discord and multithreaded-loading defines.")
           PY
 
