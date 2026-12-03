@@ -1,0 +1,118 @@
+name: Build Vs Indri HTML5
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag containing the source archive
+        required: true
+        default: v0.0.1
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-html5:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the release source archive
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ github.event.release.tag_name || inputs.tag || 'v0.0.1' }}"
+          mkdir -p "$RUNNER_TEMP/indri-archive"
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "vs-indri_v5.rar" \
+            --dir "$RUNNER_TEMP/indri-archive"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "archive=$RUNNER_TEMP/indri-archive/vs-indri_v5.rar" >> "$GITHUB_OUTPUT"
+
+      - name: Extract and verify that the archive contains source
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y unar
+          mkdir -p "$RUNNER_TEMP/indri-extracted"
+          unar -quiet -force-overwrite \
+            -output-directory "$RUNNER_TEMP/indri-extracted" \
+            "${{ steps.release.outputs.archive }}"
+
+          PROJECT_XML="$(find "$RUNNER_TEMP/indri-extracted" -type f -iname 'Project.xml' -print -quit)"
+          if [[ -z "$PROJECT_XML" ]]; then
+            {
+              echo "## HTML5 build could not start"
+              echo
+              echo "The release archive did not contain a Lime project file (Project.xml)."
+              echo "This usually means the release contains a finished game package rather than compilable source."
+              echo
+              echo "A sample of the archive contents:"
+              find "$RUNNER_TEMP/indri-extracted" -maxdepth 4 -type f | head -n 80
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::No Project.xml found in vs-indri_v5.rar. The release archive may not include source code."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PROJECT_XML")"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Found Lime project: $PROJECT_XML"
+
+      - name: Set up Haxe
+        uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Install project libraries
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          haxelib setup "$HOME/haxelib"
+          if [[ -f hmm.json ]]; then
+            haxelib install hmm
+            haxelib run hmm install
+          fi
+          if [[ -f lib.hxml ]]; then
+            haxelib install lib.hxml --always
+          fi
+          haxelib install lime
+          haxelib install all --always
+
+      - name: Compile HTML5
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          haxelib run lime build html5 -release
+
+      - name: Package HTML5 build
+        id: package
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          HTML_INDEX="$(find . -type f -path '*/export/*' -iname '*.html' -print -quit)"
+          if [[ -z "$HTML_INDEX" ]]; then
+            echo "::error::The compiler finished but no HTML file was found under the export directory."
+            find export -maxdepth 5 -type f 2>/dev/null | head -n 80 || true
+            exit 1
+          fi
+          OUTPUT_DIR="$(dirname "$HTML_INDEX")"
+          mkdir -p "$GITHUB_WORKSPACE/web-build"
+          cp -a "$OUTPUT_DIR/." "$GITHUB_WORKSPACE/web-build/"
+          cd "$GITHUB_WORKSPACE"
+          zip -qr "Vs-Indri-HTML5.zip" web-build
+          echo "zip=$GITHUB_WORKSPACE/Vs-Indri-HTML5.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Attach HTML5 build to the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          files: ${{ steps.package.outputs.zip }}
+          fail_on_unmatched_files: true
