@@ -193,6 +193,21 @@ jobs:
           haxelib git funkin.vis https://github.com/FunkinCrew/funkVis 22b1ce089dd924f15cdc4632397ef3504d464e90
           haxelib git grig.audio https://gitlab.com/haxe-grig/grig.audio.git cbf91e2180fd2e374924fe74844086aab7891666
 
+      - name: Disable desktop-only Discord integration for HTML5
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          project = Path("Project.xml")
+          content = project.read_text(encoding="utf-8")
+          line = '<define name="DISCORD_ALLOWED" />'
+          if line not in content:
+              raise SystemExit("Could not locate the Discord define in Project.xml")
+          project.write_text(content.replace(line, '<!-- Discord integration is desktop-only in this HTML5 build. -->', 1), encoding="utf-8")
+          PY
+
       - name: Compile Psych Engine for HTML5
         working-directory: engine
         shell: bash
