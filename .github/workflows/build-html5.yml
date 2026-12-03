@@ -244,101 +244,115 @@ jobs:
 
           replace_once(
               "import sys.thread.FixedThreadPool;",
-              "#if sys\\nimport sys.thread.FixedThreadPool;\\n#end",
+              "#if sys\nimport sys.thread.FixedThreadPool;\n#end",
               "FixedThreadPool import"
           )
           replace_once(
-              "import sys.thread.Thread;\\nimport sys.thread.Mutex;",
-              "#if sys\\nimport sys.thread.Thread;\\nimport sys.thread.Mutex;\\n#end",
+              "import sys.thread.Thread;\nimport sys.thread.Mutex;",
+              "#if sys\nimport sys.thread.Thread;\nimport sys.thread.Mutex;\n#end",
               "thread and mutex imports"
           )
           replace_once(
-              "\\tstatic var mutex:Mutex;\\n\\tstatic var threadPool:FixedThreadPool = null;",
-              "#if sys\\n\\tstatic var mutex:Mutex;\\n\\tstatic var threadPool:FixedThreadPool = null;\\n#end",
+              "\tstatic var mutex:Mutex;\n\tstatic var threadPool:FixedThreadPool = null;",
+              "#if sys\n\tstatic var mutex:Mutex;\n\tstatic var threadPool:FixedThreadPool = null;\n#end",
               "thread-pool fields"
           )
           replace_once(
-              "\\t\\tif (threadPool != null) threadPool.shutdown(); // kill all workers safely\\n\\t\\tthreadPool = null;\\n\\t\\tmutex = null;",
-              "#if sys\\n\\t\\tif (threadPool != null) threadPool.shutdown(); // kill all workers safely\\n\\t\\tthreadPool = null;\\n\\t\\tmutex = null;\\n#end",
+              "\t\tif (threadPool != null) threadPool.shutdown(); // kill all workers safely\n\t\tthreadPool = null;\n\t\tmutex = null;",
+              "#if sys\n\t\tif (threadPool != null) threadPool.shutdown(); // kill all workers safely\n\t\tthreadPool = null;\n\t\tmutex = null;\n#end",
               "thread-pool cleanup"
           )
 
-          start = code.index("\\tstatic function _startPool()")
-          end = code.index("\\n\\tpublic static function prepareToSong()", start)
-          code = code[:start] + (
-              "\\tstatic function _startPool()\\n\\t{\\n"
-              "\\t\\t#if sys\\n"
-              "\\t\\t#if MULTITHREADED_LOADING\\n"
-              "\\t\\t// Due to the Main thread and Discord thread, we decrease it by 2.\\n"
-              "\\t\\tvar threadCount:Int = Std.int(Math.max(1, getCPUThreadsCount() - #if DISCORD_ALLOWED 2 #else 1 #end));\\n"
-              "\\t\\t#else\\n"
-              "\\t\\tvar threadCount:Int = 1;\\n"
-              "\\t\\t#end\\n"
-              "\\t\\tthreadPool = new FixedThreadPool(threadCount);\\n"
-              "\\t\\t#end\\n"
-              "\\t}\\n\\n"
-              "\\tstatic function runLoadTask(task:Void->Void):Void\\n"
-              "\\t{\\n"
-              "\\t\\t#if sys\\n"
-              "\\t\\tthreadPool.run(task);\\n"
-              "\\t\\t#else\\n"
-              "\\t\\ttask();\\n"
-              "\\t\\t#end\\n"
-              "\\t}\\n"
-          ) + code[end:]
-
-          # Threaded character preloads stay on sys targets. HTML5 preloads them
-          # directly so completion is not signalled before all characters are read.
-          old_start = "\\t\\t\\tif (player2 != player1)"
-          old_end = "\\n\\n\\t\\t\\tif(threadsCompleted == threadsMax)"
-          a = code.index(old_start)
-          b = code.index(old_end, a)
-          replacement = (
-              "\\t\\t\\t#if sys\\n"
-              "\\t\\t\\tif (player2 != player1)\\n"
-              "\\t\\t\\t{\\n"
-              "\\t\\t\\t\\tthreadsMax++;\\n"
-              "\\t\\t\\t\\tthreadPool.run(() -> {\\n"
-              "\\t\\t\\t\\t\\ttry { preloadCharacter(player2, prefixVocals); } catch (e:Dynamic) {}\\n"
-              "\\t\\t\\t\\t\\tcompletedThread();\\n"
-              "\\t\\t\\t\\t});\\n"
-              "\\t\\t\\t}\\n"
-              "\\t\\t\\tif (!stageData.hide_girlfriend && gfVersion != player2 && gfVersion != player1)\\n"
-              "\\t\\t\\t{\\n"
-              "\\t\\t\\t\\tthreadsMax++;\\n"
-              "\\t\\t\\t\\tthreadPool.run(() -> {\\n"
-              "\\t\\t\\t\\t\\ttry { preloadCharacter(gfVersion); } catch (e:Dynamic) {}\\n"
-              "\\t\\t\\t\\t\\tcompletedThread();\\n"
-              "\\t\\t\\t\\t});\\n"
-              "\\t\\t\\t}\\n"
-              "\\t\\t\\t#else\\n"
-              "\\t\\t\\tif (player2 != player1)\\n"
-              "\\t\\t\\t\\ttry { preloadCharacter(player2, prefixVocals); } catch (e:Dynamic) {}\\n"
-              "\\t\\t\\tif (!stageData.hide_girlfriend && gfVersion != player2 && gfVersion != player1)\\n"
-              "\\t\\t\\t\\ttry { preloadCharacter(gfVersion); } catch (e:Dynamic) {}\\n"
-              "\\t\\t\\t#end"
+          pool_start = code.index("\tstatic function _startPool()")
+          pool_end = code.index("\n\tpublic static function prepareToSong()", pool_start)
+          pool_block = (
+              "\tstatic function _startPool()\n"
+              "\t{\n"
+              "\t\t#if sys\n"
+              "\t\t#if MULTITHREADED_LOADING\n"
+              "\t\t// Due to the Main thread and Discord thread, we decrease it by 2.\n"
+              "\t\tvar threadCount:Int = Std.int(Math.max(1, getCPUThreadsCount() - #if DISCORD_ALLOWED 2 #else 1 #end));\n"
+              "\t\t#else\n"
+              "\t\tvar threadCount:Int = 1;\n"
+              "\t\t#end\n"
+              "\t\tthreadPool = new FixedThreadPool(threadCount);\n"
+              "\t\t#end\n"
+              "\t}\n\n"
+              "\tstatic function runLoadTask(task:Void->Void):Void\n"
+              "\t{\n"
+              "\t\t#if sys\n"
+              "\t\tthreadPool.run(task);\n"
+              "\t\t#else\n"
+              "\t\ttask();\n"
+              "\t\t#end\n"
+              "\t}\n"
           )
-          code = code[:a] + replacement + code[b:]
+          code = code[:pool_start] + pool_block + code[pool_end:]
+
+          # Keep the existing worker-based character preload on native targets.
+          # On HTML5, perform it inline before starting the rest of asset loading.
+          char_start = code.index("\t\t\tif (player2 != player1)")
+          char_end = code.index("\n\n\t\t\tif(threadsCompleted == threadsMax)", char_start)
+          char_block = (
+              "\t\t\t#if sys\n"
+              "\t\t\tif (player2 != player1)\n"
+              "\t\t\t{\n"
+              "\t\t\t\tthreadsMax++;\n"
+              "\t\t\t\tthreadPool.run(() -> {\n"
+              "\t\t\t\t\ttry { preloadCharacter(player2, prefixVocals); } catch (e:Dynamic) {}\n"
+              "\t\t\t\t\tcompletedThread();\n"
+              "\t\t\t\t});\n"
+              "\t\t\t}\n"
+              "\t\t\tif (!stageData.hide_girlfriend && gfVersion != player2 && gfVersion != player1)\n"
+              "\t\t\t{\n"
+              "\t\t\t\tthreadsMax++;\n"
+              "\t\t\t\tthreadPool.run(() -> {\n"
+              "\t\t\t\t\ttry { preloadCharacter(gfVersion); } catch (e:Dynamic) {}\n"
+              "\t\t\t\t\tcompletedThread();\n"
+              "\t\t\t\t});\n"
+              "\t\t\t}\n"
+              "\t\t\t#else\n"
+              "\t\t\tif (player2 != player1)\n"
+              "\t\t\t\ttry { preloadCharacter(player2, prefixVocals); } catch (e:Dynamic) {}\n"
+              "\t\t\tif (!stageData.hide_girlfriend && gfVersion != player2 && gfVersion != player1)\n"
+              "\t\t\t\ttry { preloadCharacter(gfVersion); } catch (e:Dynamic) {}\n"
+              "\t\t\t#end"
+          )
+          code = code[:char_start] + char_block + code[char_end:]
 
           replace_once(
-              "\\t\\tthreadPool.run(() -> {",
-              "\\t\\trunLoadTask(() -> {",
+              "\t\tthreadPool.run(() -> {",
+              "\t\trunLoadTask(() -> {",
               "asset loading task dispatch"
           )
           replace_once(
-              "\\t\\tmutex = new Mutex();",
-              "\\t\\t#if sys\\n\\t\\tmutex = new Mutex();\\n\\t\\t#end",
+              "\t\tmutex = new Mutex();",
+              "\t\t#if sys\n\t\tmutex = new Mutex();\n\t\t#end",
               "mutex creation"
           )
 
-          import re
-          code, acquire_count = re.subn(r"(?m)^([\\t ]*)mutex\\.acquire\\(\\);$", r"\\1#if sys\\n\\1mutex.acquire();\\n\\1#end", code)
-          code, release_count = re.subn(r"(?m)^([\\t ]*)mutex\\.release\\(\\);$", r"\\1#if sys\\n\\1mutex.release();\\n\\1#end", code)
+          guarded = []
+          acquire_count = 0
+          release_count = 0
+          for line in code.splitlines():
+              statement = line.strip()
+              indent = line[:len(line) - len(line.lstrip())]
+              if statement == "mutex.acquire();":
+                  guarded.extend([indent + "#if sys", line, indent + "#end"])
+                  acquire_count += 1
+              elif statement == "mutex.release();":
+                  guarded.extend([indent + "#if sys", line, indent + "#end"])
+                  release_count += 1
+              else:
+                  guarded.append(line)
           if acquire_count != 3 or release_count != 3:
-              raise SystemExit(f"Unexpected mutex call count: acquire={acquire_count}, release={release_count}")
+              raise SystemExit(
+                  f"Unexpected mutex call count: acquire={acquire_count}, release={release_count}"
+              )
+          code = "\n".join(guarded) + "\n"
 
           path.write_text(code, encoding="utf-8")
-          print("Patched LoadingState.hx: native thread pool on sys, synchronous asset loading on HTML5.")
+          print("Patched LoadingState.hx: native thread pool on sys; synchronous asset loading on HTML5.")
           PY
 
       - name: Compile Psych Engine for HTML5
