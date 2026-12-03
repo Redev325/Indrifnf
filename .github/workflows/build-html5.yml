@@ -370,7 +370,21 @@ jobs:
           code = "\n".join(guarded) + "\n"
 
           path.write_text(code, encoding="utf-8")
-          print("Patched LoadingState.hx: native thread pool on sys; synchronous asset loading on HTML5.")
+
+          # The editor menu is only available on desktop. Keeping its import out
+          # of the browser build prevents editor-only sys.io.File references.
+          main_menu = Path("source/states/MainMenuState.hx")
+          main_code = main_menu.read_text(encoding="utf-8")
+          desktop_editor_import = "import states.editors.MasterEditorMenu;"
+          if desktop_editor_import not in main_code:
+              raise SystemExit("Could not find the desktop editor menu import.")
+          main_code = main_code.replace(
+              desktop_editor_import,
+              "#if desktop\nimport states.editors.MasterEditorMenu;\n#end",
+              1
+          )
+          main_menu.write_text(main_code, encoding="utf-8")
+          print("Patched LoadingState.hx and excluded desktop-only editor loading from HTML5.")
           PY
 
       - name: Compile Psych Engine for HTML5
