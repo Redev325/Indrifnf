@@ -206,6 +206,9 @@ jobs:
           disabled = {
               "DISCORD_ALLOWED": "Discord integration is desktop-only",
               "MULTITHREADED_LOADING": "FixedThreadPool is unavailable on HTML5",
+              "MODS_ALLOWED": "Dynamic mod folders require a native filesystem",
+              "LUA_ALLOWED": "Lua scripts are not part of this embedded browser build",
+              "HSCRIPT_ALLOWED": "HScript is not part of this embedded browser build",
           }
           found = set()
           output = []
@@ -446,7 +449,105 @@ jobs:
               "chart-editor return path"
           )
           play_state.write_text(play_code, encoding="utf-8")
-          print("Patched LoadingState.hx and excluded desktop-only editor paths from HTML5.")
+
+          # Use an explicit build define rather than relying on platform aliases.
+          main_code = main_menu.read_text(encoding="utf-8")
+          main_code = main_code.replace(
+              "#if desktop\nimport states.editors.MasterEditorMenu;\n#end",
+              "#if !HTML5_BUILD\nimport states.editors.MasterEditorMenu;\n#end",
+              1
+          )
+          main_code = main_code.replace(
+              "#if desktop\n\t\t\tif (controls.justPressed('debug_1'))",
+              "#if !HTML5_BUILD\n\t\t\tif (controls.justPressed('debug_1'))",
+              1
+          )
+          main_menu.write_text(main_code, encoding="utf-8")
+
+          play_code = play_state.read_text(encoding="utf-8")
+          play_code = play_code.replace(
+              "#if desktop\nimport states.editors.ChartingState;\nimport states.editors.CharacterEditorState;\n#end",
+              "#if !HTML5_BUILD\nimport states.editors.ChartingState;\nimport states.editors.CharacterEditorState;\n#end",
+              1
+          )
+          play_code = play_code.replace("#if desktop\n\t\tif(!endingSong", "#if !HTML5_BUILD\n\t\tif(!endingSong", 1)
+          play_code = play_code.replace("#if desktop\n\tfunction openChartEditor()", "#if !HTML5_BUILD\n\tfunction openChartEditor()", 1)
+          play_code = play_code.replace("\t\t\t#if desktop\n\t\t\tif (chartingMode)", "\t\t\t#if !HTML5_BUILD\n\t\t\tif (chartingMode)", 1)
+          play_state.write_text(play_code, encoding="utf-8")
+
+          # Alias File and FileSystem away from the browser DOM types.
+          imports = Path("source/import.hx")
+          import_code = imports.read_text(encoding="utf-8")
+          js_imports = "#elseif js\nimport js.html.*;"
+          if js_imports not in import_code:
+              raise SystemExit("Could not find the JS global-import block.")
+          import_code = import_code.replace(
+              js_imports,
+              "#elseif js\nimport js.html.*;\nimport backend.WebFile as File;\nimport backend.WebFileSystem as FileSystem;",
+              1
+          )
+          imports.write_text(import_code, encoding="utf-8")
+
+          Path("source/backend/WebFile.hx").write_text(
+              "package backend;\n\n"
+              "import lime.utils.Assets;\n\n"
+              "class WebFile\n"
+              "{\n"
+              "    public static function getContent(path:String):String\n"
+              "    {\n"
+              "        return Assets.getText(path);\n"
+              "    }\n\n"
+              "    public static function saveContent(path:String, content:String):Void\n"
+              "    {\n"
+              "        trace('Browser build cannot write directly to: ' + path);\n"
+              "    }\n"
+              "}\n",
+              encoding="utf-8"
+          )
+
+          Path("source/backend/WebFileSystem.hx").write_text(
+              "package backend;\n\n"
+              "import lime.utils.Assets;\n\n"
+              "class WebFileSystem\n"
+              "{\n"
+              "    public static function exists(path:String):Bool\n"
+              "    {\n"
+              "        return Assets.exists(path);\n"
+              "    }\n\n"
+              "    public static function isDirectory(path:String):Bool\n"
+              "    {\n"
+              "        return false;\n"
+              "    }\n\n"
+              "    public static function readDirectory(path:String):Array<String>\n"
+              "    {\n"
+              "        return [];\n"
+              "    }\n\n"
+              "    public static function createDirectory(path:String):Void {}\n"
+              "    public static function deleteFile(path:String):Void {}\n"
+              "    public static function deleteDirectory(path:String):Void {}\n"
+              "}\n",
+              encoding="utf-8"
+          )
+
+          # The chart editor is not offered in the HTML5 build, but its module
+          # can remain parseable without importing sys.io.File on JavaScript.
+          file_dialog = Path("source/states/editors/content/FileDialogHandler.hx")
+          dialog_code = file_dialog.read_text(encoding="utf-8")
+          sys_file_import = "import sys.io.File;"
+          if sys_file_import not in dialog_code:
+              raise SystemExit("Could not find FileDialogHandler sys.io.File import.")
+          dialog_code = dialog_code.replace(sys_file_import, "#if sys\nimport sys.io.File;\n#end", 1)
+          read_file = "this.data = File.getContent(this.path);"
+          if read_file not in dialog_code:
+              raise SystemExit("Could not find FileDialogHandler file-read call.")
+          dialog_code = dialog_code.replace(
+              read_file,
+              "#if sys\n\t\tthis.data = File.getContent(this.path);\n#else\n\t\tthis.data = '';\n#end",
+              1
+          )
+          file_dialog.write_text(dialog_code, encoding="utf-8")
+
+          print("Patched HTML5 loading, filesystem aliases, and editor-only file access.")
           PY
 
       - name: Compile Psych Engine for HTML5
@@ -454,7 +555,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          haxelib run lime build Project.xml html5 -release --app-version="Vs.Indri-${{ steps.release.outputs.tag }}" -D officialBuild
+          haxelib run lime build Project.xml html5 -release --app-version="Vs.Indri-${{ steps.release.outputs.tag }}" -D officialBuild -D HTML5_BUILD
 
       - name: Package the browser game
         id: package
