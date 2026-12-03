@@ -384,7 +384,69 @@ jobs:
               1
           )
           main_menu.write_text(main_code, encoding="utf-8")
-          print("Patched LoadingState.hx and excluded desktop-only editor loading from HTML5.")
+
+          # PlayState has a second direct route into the desktop chart and
+          # character editors through debug keys and the charting-mode return.
+          play_state = Path("source/states/PlayState.hx")
+          play_code = play_state.read_text(encoding="utf-8")
+
+          def replace_play(old, new, label):
+              global play_code
+              if old not in play_code:
+                  raise SystemExit(f"Could not patch PlayState.hx: missing {label}")
+              play_code = play_code.replace(old, new, 1)
+
+          replace_play(
+              "import states.editors.ChartingState;\nimport states.editors.CharacterEditorState;",
+              "#if desktop\nimport states.editors.ChartingState;\nimport states.editors.CharacterEditorState;\n#end",
+              "editor imports"
+          )
+          replace_play(
+              "\t\tif(!endingSong && !inCutscene && allowDebugKeys)\n"
+              "\t\t{\n"
+              "\t\t\tif (controls.justPressed('debug_1'))\n"
+              "\t\t\t\topenChartEditor();\n"
+              "\t\t\telse if (controls.justPressed('debug_2'))\n"
+              "\t\t\t\topenCharacterEditor();\n"
+              "\t\t}",
+              "\t\t#if desktop\n"
+              "\t\tif(!endingSong && !inCutscene && allowDebugKeys)\n"
+              "\t\t{\n"
+              "\t\t\tif (controls.justPressed('debug_1'))\n"
+              "\t\t\t\topenChartEditor();\n"
+              "\t\t\telse if (controls.justPressed('debug_2'))\n"
+              "\t\t\t\topenCharacterEditor();\n"
+              "\t\t}\n"
+              "\t\t#end",
+              "debug editor shortcuts"
+          )
+          replace_play(
+              "\tfunction openChartEditor()",
+              "#if desktop\n\tfunction openChartEditor()",
+              "editor methods start"
+          )
+          replace_play(
+              "\n\tpublic var isDead:Bool = false;",
+              "\n#end\n\n\tpublic var isDead:Bool = false;",
+              "editor methods end"
+          )
+          replace_play(
+              "\t\t\tif (chartingMode)\n"
+              "\t\t\t{\n"
+              "\t\t\t\topenChartEditor();\n"
+              "\t\t\t\treturn false;\n"
+              "\t\t\t}",
+              "\t\t\t#if desktop\n"
+              "\t\t\tif (chartingMode)\n"
+              "\t\t\t{\n"
+              "\t\t\t\topenChartEditor();\n"
+              "\t\t\t\treturn false;\n"
+              "\t\t\t}\n"
+              "\t\t\t#end",
+              "chart-editor return path"
+          )
+          play_state.write_text(play_code, encoding="utf-8")
+          print("Patched LoadingState.hx and excluded desktop-only editor paths from HTML5.")
           PY
 
       - name: Compile Psych Engine for HTML5
