@@ -988,6 +988,47 @@ jobs:
           story_path = Path("source/states/StoryMenuState.hx")
           story_code = story_path.read_text(encoding="utf-8")
 
+          # Normalize different song-entry shapes before constructing the playlist.
+          old_song_extract = "\t\t\t\tsongArray.push(leWeek[i][0]);"
+          new_song_extract = (
+              "\t\t\t\tvar songEntry:Dynamic = leWeek[i];\n"
+              "\t\t\t\tvar rawSongName:Dynamic = null;\n"
+              "\t\t\t\tif (Std.isOfType(songEntry, Array)) {\n"
+              "\t\t\t\t\tvar songEntryArray:Array<Dynamic> = cast songEntry;\n"
+              "\t\t\t\t\tif (songEntryArray.length > 0) rawSongName = songEntryArray[0];\n"
+              "\t\t\t\t} else if (Std.isOfType(songEntry, String)) {\n"
+              "\t\t\t\t\trawSongName = songEntry;\n"
+              "\t\t\t\t} else if (songEntry != null) {\n"
+              "\t\t\t\t\tif (Reflect.hasField(songEntry, 'song')) rawSongName = Reflect.field(songEntry, 'song');\n"
+              "\t\t\t\t\telse if (Reflect.hasField(songEntry, 'name')) rawSongName = Reflect.field(songEntry, 'name');\n"
+              "\t\t\t\t}\n"
+              "\t\t\t\tif (rawSongName != null) {\n"
+              "\t\t\t\t\tvar normalizedSongName:String = StringTools.trim(Std.string(rawSongName));\n"
+              "\t\t\t\t\tif (normalizedSongName.length > 0) songArray.push(normalizedSongName);\n"
+              "\t\t\t\t}\n"
+          )
+          if old_song_extract not in story_code:
+              raise SystemExit("Could not find Story Mode song-entry extraction line.")
+          story_code = story_code.replace(old_song_extract, new_song_extract, 1)
+
+          old_playlist_assign = (
+              "\t\t\t\tPlayState.storyPlaylist = songArray;\n"
+              "\t\t\t\tPlayState.isStoryMode = true;"
+          )
+          new_playlist_assign = (
+              "\t\t\t\tif (songArray.length < 1) {\n"
+              "\t\t\t\t\t#if HTML5_BUILD\n"
+              "\t\t\t\t\tHTML5Diagnostics.report('Story Mode has no valid song name', 'Week: ' + loadedWeeks[curWeek].fileName + '\\\\nSong entries: ' + Std.string(loadedWeeks[curWeek].songs));\n"
+              "\t\t\t\t\t#end\n"
+              "\t\t\t\t\treturn;\n"
+              "\t\t\t\t}\n"
+              "\t\t\t\tPlayState.storyPlaylist = songArray;\n"
+              "\t\t\t\tPlayState.isStoryMode = true;"
+          )
+          if old_playlist_assign not in story_code:
+              raise SystemExit("Could not find Story Mode playlist assignment.")
+          story_code = story_code.replace(old_playlist_assign, new_playlist_assign, 1)
+
           old_chart_load = (
               "\t\t\t\tSong.loadFromJson(PlayState.storyPlaylist[0].toLowerCase() + diffic, PlayState.storyPlaylist[0].toLowerCase());\n"
               "\t\t\t\tPlayState.campaignScore = 0;"
